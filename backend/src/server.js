@@ -22,7 +22,7 @@ if (process.env.JWT_SECRET.length < 32) {
   process.exit(1);
 }
 const app = express();
-app.set("trust proxy", 1);
+app.set("trust proxy", 2);
 app.disable("x-powered-by");
 app.use(helmet({ crossOriginResourcePolicy: { policy: "same-site" } }));
 app.use(
