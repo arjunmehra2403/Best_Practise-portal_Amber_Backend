@@ -516,20 +516,45 @@ r.post("/practices/:id/adopt", auth, userOnly, validId, async (req, res) => {
 // ---------------- PRACTICE FILE DOWNLOAD ----------------
 
 r.get("/practices/:id/file", auth, validId, async (req, res) => {
-  const p = await Practice.findById(req.params.id);
+  try {
+    const p = await Practice.findById(req.params.id);
 
-  if (!p) return res.status(404).end();
+    if (!p) {
+      return res.status(404).json({
+        message: "Practice not found",
+      });
+    }
 
-  const own = String(p.author) === String(req.user._id);
+    const own = String(p.author) === String(req.user._id);
 
-  if (!(req.user.role === "admin" || own || p.status === "accepted")) {
-    return res.status(403).end();
+    if (!(req.user.role === "admin" || own || p.status === "accepted")) {
+      return res.status(403).json({
+        message: "Access denied",
+      });
+    }
+
+    if (!p.file?.storedName) {
+      return res.status(404).json({
+        message: "File information not found in database",
+      });
+    }
+
+    const filePath = path.join(UP, path.basename(p.file.storedName));
+
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({
+        message: "File not found on server",
+      });
+    }
+
+    return res.download(filePath, p.file.originalName || "practice-file");
+  } catch (error) {
+    console.error("File download error:", error);
+
+    return res.status(500).json({
+      message: "Unable to download file",
+    });
   }
-
-  res.download(
-    path.join(UP, path.basename(p.file.storedName)),
-    p.file.originalName,
-  );
 });
 
 // ==================================================
