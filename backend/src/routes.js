@@ -236,6 +236,8 @@ r.get("/admin/practices", async (req, res) => {
     await Practice.find(f)
       .sort({ createdAt: -1 })
       .populate("author", "name email")
+      .populate("author", "name email")
+      .populate("adoptions.user", "name email")
       .lean(),
   );
 });
@@ -328,4 +330,143 @@ r.get("/admin/audit", async (req, res) =>
       .lean(),
   ),
 );
+
+// ---- Admin: kis kis user ne BP adopt ki ----
+// Saare adopters ki list (har user ne kitni BP adopt ki, kin plants mein)
+r.get("/admin/adopters", async (req, res) => {
+  const list = await Practice.aggregate([
+    { $unwind: "$adoptions" },
+    {
+      $group: {
+        _id: "$adoptions.user",
+        total: { $sum: 1 },
+        plants: { $addToSet: "$adoptions.plant" },
+        lastAt: { $max: "$adoptions.at" },
+      },
+    },
+    {
+      $lookup: {
+        from: "users",
+        localField: "_id",
+        foreignField: "_id",
+        as: "u",
+      },
+    },
+    { $unwind: "$u" },
+    {
+      $project: {
+        name: "$u.name",
+        email: "$u.email",
+        total: 1,
+        plants: 1,
+        lastAt: 1,
+      },
+    },
+    { $sort: { lastAt: -1 } },
+  ]);
+  res.json(list);
+});
+
+// Saari adoptions, filter + pagination ke saath
+// /admin/adoptions?user=<userId>&practice=<bpId>&plant=DDN4&page=1&limit=20
+r.get("/admin/adoptions", async (req, res) => {
+  const idOk = (v) => !v || mongoose.isValidObjectId(v);
+  const q = parse(
+    z.object({
+      user: z.string().optional().refine(idOk, "Bad user id"),
+      practice: z.string().optional().refine(idOk, "Bad practice id"),
+      plant: z.enum(PLANTS).optional(),
+      page: z.coerce.number().int().min(1).default(1),
+      limit: z.coerce.number().int().min(1).max(100).default(20),
+    }),
+    req.query,
+    res,
+  );
+  if (!q) return;
+  const oid = (v) => new mongoose.Types.ObjectId(v);
+
+  const [out] = await Practice.aggregate([
+    { $match: q.practice ? { _id: oid(q.practice) } : {} },
+    { $unwind: "$adoptions" },
+    {
+      $match: {
+        ...(q.user && { "adoptions.user": oid(q.user) }),
+        ...(q.plant && { "adoptions.plant": q.plant }),
+      },
+    },
+    { $sort: { "adoptions.at": -1 } },
+    {
+      $facet: {
+        items: [
+          { $skip: (q.page - 1) * q.limit },
+          { $limit: q.limit },
+          {
+            $lookup: {
+              from: "users",
+              localField: "adoptions.user",
+              foreignField: "_id",
+              as: "adopter",
+            },
+          },
+          { $unwind: { path: "$adopter", preserveNullAndEmptyArrays: true } },
+          {
+            $lookup: {
+              from: "users",
+              localField: "author",
+              foreignField: "_id",
+              as: "authorDoc",
+            },
+          },
+          { $unwind: { path: "$authorDoc", preserveNullAndEmptyArrays: true } },
+          {
+            $project: {
+              _id: 0,
+              practiceId: "$_id",
+              bpName: 1,
+              planName: 1,
+              category: 1,
+              author: "$authorDoc.name",
+              user: {
+                _id: "$adopter._id",
+                name: "$adopter.name",
+                email: "$adopter.email",
+              },
+              plant: "$adoptions.plant",
+              targetDate: "$adoptions.targetDate",
+              responsibility: "$adoptions.responsibility",
+              adoptedAt: "$adoptions.at",
+            },
+          },
+        ],
+        total: [{ $count: "n" }],
+      },
+    },
+  ]);
+
+  const total = out.total[0]?.n || 0;
+  res.json({
+    items: out.items,
+    total,
+    page: q.page,
+    pages: Math.ceil(total / q.limit),
+  });
+});
+
+r.get("/practices/:id", auth, validId, async (req, res) => {
+  const p = await Practice.findById(req.params.id)
+    .populate("author", "name")
+    .populate(
+      "adoptions.user",
+      req.user.role === "admin" ? "name email" : "name",
+    )
+    .lean();
+  if (!p) return res.status(404).json({ message: "Not found" });
+  const own = String(p.author?._id) === String(req.user._id);
+  if (!(req.user.role === "admin" || own || p.status === "accepted"))
+    return res.status(404).json({ message: "Not found" });
+  p.adopted = p.adoptions.some(
+    (a) => String(a.user?._id) === String(req.user._id),
+  );
+  res.json(p);
+});
 export default r;
