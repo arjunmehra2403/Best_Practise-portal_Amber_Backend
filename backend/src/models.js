@@ -72,16 +72,25 @@ export const Practice = mongoose.model(
     { timestamps: true },
   ),
 );
-export const Audit = mongoose.model(
-  "Audit",
-  new Schema(
-    {
-      actor: { type: Schema.Types.ObjectId, ref: "User" },
-      action: String,
-      target: String,
-      meta: Object,
-      ip: String,
-    },
-    { timestamps: true },
-  ),
+
+const auditSchema = new Schema(
+  {
+    actor: { type: Schema.Types.ObjectId, ref: "User" },
+    action: String,
+    target: String,
+    meta: Object,
+    ip: String,
+  },
+  { timestamps: true },
 );
+
+// Automatically delete audit logs after 30 days
+auditSchema.index(
+  { createdAt: 1 },
+  {
+    expireAfterSeconds: 30 * 24 * 60 * 60,
+    name: "audit_ttl_30_days",
+  },
+);
+
+export const Audit = mongoose.model("Audit", auditSchema);
