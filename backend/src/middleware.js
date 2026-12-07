@@ -1,5 +1,5 @@
 import jwt from "jsonwebtoken";
-import { User, Audit } from "./models.js";
+import { User } from "./models.js";
 export const allowedOrigins = () =>
   (process.env.ALLOWED_ORIGINS || "")
     .split(",")
@@ -29,5 +29,3 @@ export const admin = (req, res, next) =>
   req.user.role === "admin"
     ? next()
     : res.status(403).json({ message: "Forbidden" });
-export const log = (req, action, target, meta) =>
-  Audit.create({ actor: req.user?._id, action, target, meta, ip: req.ip });

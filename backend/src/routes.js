@@ -12,13 +12,12 @@ import { z } from "zod";
 import {
   User,
   Practice,
-  Audit,
   PracticeHistory,
   CATEGORIES,
   PLANTS,
 } from "./models.js";
 
-import { auth, admin, log } from "./middleware.js";
+import { auth, admin } from "./middleware.js";
 
 const r = Router();
 
@@ -282,7 +281,6 @@ r.post("/auth/login", loginLimiter, async (req, res) => {
 
   req.user = u;
 
-  await log(req, "LOGIN", u.email);
 
   res.json({
     id: u._id,
@@ -380,10 +378,6 @@ r.post(
         submittedAt: p.createdAt,
         fileName: p.file.originalName,
       },
-    });
-
-    await log(req, "BP_SUBMITTED", d.bpName, {
-      id: p._id,
     });
 
     res.status(201).json(p);
@@ -583,7 +577,7 @@ r.post("/practices/:id/adopt", auth, userOnly, validId, async (req, res) => {
     },
   });
 
-  await log(req, "BP_ADOPTED", p.bpName, d);
+  
 
   res.json({ ok: true });
 });
@@ -736,12 +730,6 @@ r.patch("/admin/practices/:id/review", validId, async (req, res) => {
     },
   });
 
-  await log(
-    req,
-    d.action === "accept" ? "BP_ACCEPTED" : "BP_REJECTED",
-    p.bpName,
-    { reason: d.reason },
-  );
 
   res.json(p);
 });
@@ -782,7 +770,6 @@ r.post("/admin/users", async (req, res) => {
     password: await bcrypt.hash(d.password, 12),
   });
 
-  await log(req, "USER_CREATED", u.email);
 
   res.status(201).json({
     id: u._id,
@@ -827,16 +814,6 @@ r.patch("/admin/users/:id", validId, async (req, res) => {
       message: "Not found",
     });
   }
-
-  await log(
-    req,
-    d.password
-      ? "USER_PASSWORD_RESET"
-      : d.active
-        ? "USER_ENABLED"
-        : "USER_DISABLED",
-    u.email,
-  );
 
   res.json({ ok: true });
 });
@@ -966,11 +943,6 @@ r.delete("/admin/users/:id", validId, async (req, res) => {
       affectedPractices = practices.length;
     });
 
-    await log(req, "USER_DELETED", deletedUserSnapshot.email, {
-      deletedUser: deletedUserSnapshot,
-      affectedPractices,
-    });
-
     return res.json({
       ok: true,
 
@@ -991,19 +963,6 @@ r.delete("/admin/users/:id", validId, async (req, res) => {
   }
 });
 
-// ==================================================
-// ADMIN AUDIT
-// ==================================================
-
-r.get("/admin/audit", async (req, res) =>
-  res.json(
-    await Audit.find()
-      .sort({ createdAt: -1 })
-      .limit(300)
-      .populate("actor", "name email")
-      .lean(),
-  ),
-);
 
 // ==================================================
 // ADMIN: ADOPTERS
