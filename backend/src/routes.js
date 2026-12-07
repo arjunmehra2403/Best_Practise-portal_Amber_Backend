@@ -591,12 +591,6 @@ r.get("/practices/:id/file", auth, validId, async (req, res) => {
       });
     }
 
-    if (String(p.author) === String(req.user._id)) {
-      return res.status(403).json({
-        message: "You cannot adopt your own best practice",
-      });
-    }
-
     const own = String(p.author) === String(req.user._id);
 
     if (!(req.user.role === "admin" || own || p.status === "accepted")) {
@@ -635,117 +629,20 @@ r.get("/practices/:id/file", auth, validId, async (req, res) => {
 
 r.use("/admin", auth, admin);
 
-// ---------------- ADMIN PRACTICES (PRODUCTION PAGINATION) ----------------
+// ---------------- ADMIN PRACTICES ----------------
 
 r.get("/admin/practices", async (req, res) => {
-  const q = parse(
-    z.object({
-      status: z.enum(["pending", "accepted", "rejected"]).optional(),
-      category: z.enum(CATEGORIES).optional(),
-      search: z.preprocess(
-        (value) => (typeof value === "string" ? value.trim() : undefined),
-        z.string().max(100).optional(),
-      ),
-      page: z.coerce.number().int().min(1).default(1),
-      limit: z.coerce.number().int().min(1).max(100).default(10),
-    }),
-    req.query,
-    res,
+  const f = ["pending", "accepted", "rejected"].includes(req.query.status)
+    ? { status: req.query.status }
+    : {};
+
+  res.json(
+    await Practice.find(f)
+      .sort({ createdAt: -1 })
+      .populate("author", "name email")
+      .populate("adoptions.user", "name email")
+      .lean(),
   );
-
-  if (!q) return;
-
-  try {
-    const filter = {};
-
-    if (q.status) filter.status = q.status;
-    if (q.category) filter.category = q.category;
-
-    if (q.search) {
-      const rx = new RegExp(
-        q.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-        "i",
-      );
-
-      const matchingUsers = await User.find({
-        $or: [{ name: rx }, { email: rx }],
-      })
-        .select("_id")
-        .lean();
-
-      filter.$or = [
-        { bpName: rx },
-        { planName: rx },
-        { author: { $in: matchingUsers.map((u) => u._id) } },
-      ];
-    }
-
-    const skip = (q.page - 1) * q.limit;
-
-    const [totalItems, items, statusStats] = await Promise.all([
-      Practice.countDocuments(filter),
-
-      Practice.find(filter)
-        .select(
-          "bpName planName category description status rejectReason author file adoptions createdAt updatedAt reviewedAt reviewedBy",
-        )
-        .sort({ createdAt: -1, _id: -1 })
-        .skip(skip)
-        .limit(q.limit)
-        .populate("author", "name email")
-        .populate("adoptions.user", "name email")
-        .populate("reviewedBy", "name")
-        .lean(),
-
-      Practice.aggregate([
-        {
-          $group: {
-            _id: "$status",
-            count: { $sum: 1 },
-          },
-        },
-      ]),
-    ]);
-
-    const totalPages = Math.ceil(totalItems / q.limit);
-
-    const stats = {
-      total: 0,
-      pending: 0,
-      accepted: 0,
-      rejected: 0,
-    };
-
-    statusStats.forEach(({ _id, count }) => {
-      if (Object.hasOwn(stats, _id)) {
-        stats[_id] = count;
-      }
-    });
-
-    stats.total = stats.pending + stats.accepted + stats.rejected;
-
-    return res.status(200).json({
-      success: true,
-      items,
-      stats,
-
-      pagination: {
-        currentPage: q.page,
-        limit: q.limit,
-        totalItems,
-        totalPages,
-        hasNextPage: q.page < totalPages,
-        hasPrevPage: q.page > 1,
-      },
-    });
-  } catch (error) {
-    console.error("Admin practices error:", error);
-
-    return res.status(500).json({
-      success: false,
-      message: "Unable to fetch best practices",
-    });
-  }
 });
 
 // ---------------- REVIEW PRACTICE ----------------

@@ -48,14 +48,12 @@ app.use("/api", routes);
 app.use((q, res) => res.status(404).json({ message: "Not found" }));
 app.use((err, q, res, n) => {
   if (err instanceof multer.MulterError)
-    return res
-      .status(400)
-      .json({
-        message:
-          err.code === "LIMIT_FILE_SIZE"
-            ? "File must be under 10MB"
-            : err.message,
-      });
+    return res.status(400).json({
+      message:
+        err.code === "LIMIT_FILE_SIZE"
+          ? "File must be under 10MB"
+          : err.message,
+    });
   if (/allowed|CORS/.test(err.message))
     return res.status(400).json({ message: err.message });
   console.error(err);
