@@ -452,6 +452,81 @@ r.get("/practices/mine", auth, async (req, res) =>
   ),
 );
 
+// ---------------- MY APPROVED PRACTICES (paginated) ----------------
+r.get("/practices/mine/approved", auth, userOnly, async (req, res) => {
+  const q = parse(
+    z.object({
+      page: z.coerce.number().int().min(1).default(1),
+      limit: z.coerce.number().int().min(1).max(50).default(9),
+      category: z.enum(CATEGORIES).optional(),
+      q: z.string().trim().max(100).optional(),
+    }),
+    req.query,
+    res,
+  );
+  if (!q) return;
+
+  const base = { author: req.user._id, status: "accepted" };
+  const filter = { ...base };
+  if (q.category) filter.category = q.category;
+  if (q.q) {
+    const rx = new RegExp(q.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    filter.$or = [{ bpName: rx }, { planName: rx }];
+  }
+
+  const [totalItems, docs, statsAgg] = await Promise.all([
+    Practice.countDocuments(filter),
+
+    Practice.find(filter)
+      .sort({ reviewedAt: -1, _id: -1 })
+      .skip((q.page - 1) * q.limit)
+      .limit(q.limit)
+      .select(
+        "bpName planName category description status reviewedAt createdAt file.originalName file.size adoptions.plant",
+      )
+      .lean(),
+
+    // Overall stats (filters se independent)
+    Practice.aggregate([
+      { $match: base },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: 1 },
+          implementations: { $sum: { $size: { $ifNull: ["$adoptions", []] } } },
+          plants: { $push: "$adoptions.plant" },
+        },
+      },
+    ]),
+  ]);
+
+  const items = docs.map(({ adoptions = [], ...p }) => ({
+    ...p,
+    adoptionCount: adoptions.length,
+    plants: [...new Set(adoptions.map((a) => a.plant))],
+  }));
+
+  const s = statsAgg[0];
+  const totalPages = Math.ceil(totalItems / q.limit);
+
+  res.json({
+    items,
+    stats: {
+      total: s?.total || 0,
+      implementations: s?.implementations || 0,
+      plants: [...new Set((s?.plants || []).flat())],
+    },
+    pagination: {
+      currentPage: q.page,
+      limit: q.limit,
+      totalItems,
+      totalPages,
+      hasNextPage: q.page < totalPages,
+      hasPrevPage: q.page > 1,
+    },
+  });
+});
+
 // ---------------- ADOPT PRACTICE ----------------
 
 r.post("/practices/:id/adopt", auth, userOnly, validId, async (req, res) => {
