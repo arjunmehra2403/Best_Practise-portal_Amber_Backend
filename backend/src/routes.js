@@ -281,7 +281,6 @@ r.post("/auth/login", loginLimiter, async (req, res) => {
 
   req.user = u;
 
-
   res.json({
     id: u._id,
     name: u.name,
@@ -577,8 +576,6 @@ r.post("/practices/:id/adopt", auth, userOnly, validId, async (req, res) => {
     },
   });
 
-  
-
   res.json({ ok: true });
 });
 
@@ -591,6 +588,12 @@ r.get("/practices/:id/file", auth, validId, async (req, res) => {
     if (!p) {
       return res.status(404).json({
         message: "Practice not found",
+      });
+    }
+
+    if (String(p.author) === String(req.user._id)) {
+      return res.status(403).json({
+        message: "You cannot adopt your own best practice",
       });
     }
 
@@ -632,20 +635,117 @@ r.get("/practices/:id/file", auth, validId, async (req, res) => {
 
 r.use("/admin", auth, admin);
 
-// ---------------- ADMIN PRACTICES ----------------
+// ---------------- ADMIN PRACTICES (PRODUCTION PAGINATION) ----------------
 
 r.get("/admin/practices", async (req, res) => {
-  const f = ["pending", "accepted", "rejected"].includes(req.query.status)
-    ? { status: req.query.status }
-    : {};
-
-  res.json(
-    await Practice.find(f)
-      .sort({ createdAt: -1 })
-      .populate("author", "name email")
-      .populate("adoptions.user", "name email")
-      .lean(),
+  const q = parse(
+    z.object({
+      status: z.enum(["pending", "accepted", "rejected"]).optional(),
+      category: z.enum(CATEGORIES).optional(),
+      search: z.preprocess(
+        (value) => (typeof value === "string" ? value.trim() : undefined),
+        z.string().max(100).optional(),
+      ),
+      page: z.coerce.number().int().min(1).default(1),
+      limit: z.coerce.number().int().min(1).max(100).default(10),
+    }),
+    req.query,
+    res,
   );
+
+  if (!q) return;
+
+  try {
+    const filter = {};
+
+    if (q.status) filter.status = q.status;
+    if (q.category) filter.category = q.category;
+
+    if (q.search) {
+      const rx = new RegExp(
+        q.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+        "i",
+      );
+
+      const matchingUsers = await User.find({
+        $or: [{ name: rx }, { email: rx }],
+      })
+        .select("_id")
+        .lean();
+
+      filter.$or = [
+        { bpName: rx },
+        { planName: rx },
+        { author: { $in: matchingUsers.map((u) => u._id) } },
+      ];
+    }
+
+    const skip = (q.page - 1) * q.limit;
+
+    const [totalItems, items, statusStats] = await Promise.all([
+      Practice.countDocuments(filter),
+
+      Practice.find(filter)
+        .select(
+          "bpName planName category description status rejectReason author file adoptions createdAt updatedAt reviewedAt reviewedBy",
+        )
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(q.limit)
+        .populate("author", "name email")
+        .populate("adoptions.user", "name email")
+        .populate("reviewedBy", "name")
+        .lean(),
+
+      Practice.aggregate([
+        {
+          $group: {
+            _id: "$status",
+            count: { $sum: 1 },
+          },
+        },
+      ]),
+    ]);
+
+    const totalPages = Math.ceil(totalItems / q.limit);
+
+    const stats = {
+      total: 0,
+      pending: 0,
+      accepted: 0,
+      rejected: 0,
+    };
+
+    statusStats.forEach(({ _id, count }) => {
+      if (Object.hasOwn(stats, _id)) {
+        stats[_id] = count;
+      }
+    });
+
+    stats.total = stats.pending + stats.accepted + stats.rejected;
+
+    return res.status(200).json({
+      success: true,
+      items,
+      stats,
+
+      pagination: {
+        currentPage: q.page,
+        limit: q.limit,
+        totalItems,
+        totalPages,
+        hasNextPage: q.page < totalPages,
+        hasPrevPage: q.page > 1,
+      },
+    });
+  } catch (error) {
+    console.error("Admin practices error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to fetch best practices",
+    });
+  }
 });
 
 // ---------------- REVIEW PRACTICE ----------------
@@ -730,7 +830,6 @@ r.patch("/admin/practices/:id/review", validId, async (req, res) => {
     },
   });
 
-
   res.json(p);
 });
 
@@ -769,7 +868,6 @@ r.post("/admin/users", async (req, res) => {
     ...d,
     password: await bcrypt.hash(d.password, 12),
   });
-
 
   res.status(201).json({
     id: u._id,
@@ -823,9 +921,10 @@ r.patch("/admin/users/:id", validId, async (req, res) => {
 // ==================================================
 
 r.delete("/admin/users/:id", validId, async (req, res) => {
+  // Admin cannot delete their own account
   if (String(req.params.id) === String(req.user._id)) {
     return res.status(400).json({
-      message: "Cannot delete your own account",
+      message: "You cannot delete your own account",
     });
   }
 
@@ -836,6 +935,7 @@ r.delete("/admin/users/:id", validId, async (req, res) => {
     let affectedPractices = 0;
 
     await session.withTransaction(async () => {
+      // Find user inside transaction
       const user = await User.findById(req.params.id).session(session);
 
       if (!user) {
@@ -844,22 +944,39 @@ r.delete("/admin/users/:id", validId, async (req, res) => {
         throw error;
       }
 
+      // Optional safeguard: don't delete the last active admin
+      if (user.role === "admin" && user.active) {
+        const activeAdminCount = await User.countDocuments({
+          role: "admin",
+          active: true,
+        }).session(session);
+
+        if (activeAdminCount <= 1) {
+          const error = new Error(
+            "Cannot delete the last active admin account",
+          );
+          error.status = 400;
+          throw error;
+        }
+      }
+
+      // Preserve deleted user's information
       deletedUserSnapshot = userSnapshot(user);
 
-      // Find all practices submitted by this user
-      // OR adopted by this user.
-
+      // Find practices submitted OR adopted by this user
       const practices = await Practice.find({
         $or: [{ author: user._id }, { "adoptions.user": user._id }],
       }).session(session);
 
       const deletedAt = new Date();
 
+      // Create permanent deletion history records
       const historyRecords = practices.map((practice) => {
-        const isAuthor = String(practice.author) === String(user._id);
+        const isAuthor =
+          String(practice.author?._id || practice.author) === String(user._id);
 
-        const userAdoptions = practice.adoptions
-          .filter((a) => String(a.user) === String(user._id))
+        const userAdoptions = (practice.adoptions || [])
+          .filter((a) => String(a.user?._id || a.user) === String(user._id))
           .map((a) => ({
             plant: a.plant,
             targetDate: a.targetDate,
@@ -869,27 +986,20 @@ r.delete("/admin/users/:id", validId, async (req, res) => {
 
         return {
           practiceId: practice._id,
-
           userId: user._id,
-
           eventType: "USER_DELETED",
-
           eventAt: deletedAt,
 
           userSnapshot: deletedUserSnapshot,
-
           actorSnapshot: userSnapshot(req.user),
-
           practiceSnapshot: practiceSnapshot(practice),
 
           details: {
             deletedAt,
-
             deletedBy: userSnapshot(req.user),
 
             relationship: {
               submittedByUser: isAuthor,
-
               adoptedByUser: userAdoptions.length > 0,
             },
 
@@ -898,36 +1008,34 @@ r.delete("/admin/users/:id", validId, async (req, res) => {
         };
       });
 
-      // Save one deletion event for every related practice.
-      // If no practices exist, still save a deletion event.
-
+      // Save history even if user has no related practices
       if (historyRecords.length > 0) {
-        await PracticeHistory.insertMany(historyRecords, { session });
+        await PracticeHistory.insertMany(historyRecords, {
+          session,
+        });
       } else {
         await PracticeHistory.create(
           [
             {
               practiceId: null,
-
               userId: user._id,
-
               eventType: "USER_DELETED",
-
               eventAt: deletedAt,
 
               userSnapshot: deletedUserSnapshot,
-
               actorSnapshot: userSnapshot(req.user),
-
               practiceSnapshot: null,
 
               details: {
                 deletedAt,
                 deletedBy: userSnapshot(req.user),
+
                 relationship: {
                   submittedByUser: false,
                   adoptedByUser: false,
                 },
+
+                adoptions: [],
               },
             },
           ],
@@ -935,34 +1043,34 @@ r.delete("/admin/users/:id", validId, async (req, res) => {
         );
       }
 
-      // Delete only User document.
-      // Do not delete practices or uploaded files.
+      // Delete ONLY the user document
+      const result = await User.deleteOne({ _id: user._id }, { session });
 
-      await User.deleteOne({ _id: user._id }, { session });
+      if (result.deletedCount !== 1) {
+        throw new Error("User deletion failed");
+      }
 
       affectedPractices = practices.length;
     });
 
-    return res.json({
-      ok: true,
-
-      message: "User deleted. Permanent history has been preserved.",
+    return res.status(200).json({
+      success: true,
+      message: "User deleted successfully. Permanent history preserved.",
 
       deletedUser: deletedUserSnapshot,
-
       affectedPractices,
     });
   } catch (error) {
     console.error("User deletion error:", error);
 
     return res.status(error.status || 500).json({
+      success: false,
       message: error.status ? error.message : "Unable to delete user",
     });
   } finally {
     await session.endSession();
   }
 });
-
 
 // ==================================================
 // ADMIN: ADOPTERS
