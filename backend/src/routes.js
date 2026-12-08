@@ -629,43 +629,6 @@ r.get("/practices/:id/file", auth, validId, async (req, res) => {
 
 r.use("/admin", auth, admin);
 
-// ==================================================
-// ADMIN: DELETE ALL UPLOADED FILES
-// ==================================================
-
-r.delete("/admin/uploads/delete-all", async (req, res) => {
-  try {
-    // Get all files and folders inside uploads
-    const items = await fs.promises.readdir(UP);
-
-    let deletedCount = 0;
-
-    for (const item of items) {
-      const itemPath = path.join(UP, item);
-
-      await fs.promises.rm(itemPath, {
-        recursive: true,
-        force: true,
-      });
-
-      deletedCount++;
-    }
-
-    return res.status(200).json({
-      success: true,
-      message: "All uploaded files deleted successfully",
-      deletedCount,
-    });
-  } catch (error) {
-    console.error("Delete uploads error:", error);
-
-    return res.status(500).json({
-      success: false,
-      message: "Unable to delete uploaded files",
-    });
-  }
-});
-
 // ---------------- ADMIN PRACTICES ----------------
 
 r.get("/admin/practices", async (req, res) => {
