@@ -247,7 +247,17 @@ r.post("/auth/login", loginLimiter, async (req, res) => {
       message: "Invalid email or password",
     });
 
-  if (!u || !u.active) return bad();
+  // User does not exist
+  if (!u) return bad();
+
+  // Account disabled by admin
+  if (!u.active) {
+    return res.status(403).json({
+      message:
+        "Your account has been disabled. Please contact your administrator.",
+      code: "ACCOUNT_DISABLED",
+    });
+  }
 
   if (u.lockUntil > new Date()) {
     return res.status(423).json({
