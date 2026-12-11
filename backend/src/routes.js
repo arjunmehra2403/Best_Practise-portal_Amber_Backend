@@ -1247,7 +1247,7 @@ r.get("/admin/history", async (req, res) => {
 
 r.get("/practices/:id", auth, validId, async (req, res) => {
   const p = await Practice.findById(req.params.id)
-    .populate("author", "name")
+    .populate("author", "name email")
     .populate(
       "adoptions.user",
       req.user.role === "admin" ? "name email" : "name",
