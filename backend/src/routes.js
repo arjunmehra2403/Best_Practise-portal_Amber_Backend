@@ -629,6 +629,13 @@ r.get("/practices/:id/file", auth, validId, async (req, res) => {
 
 r.use("/admin", auth, admin);
 
+// ---------------- ADMIN PENDING COUNT ----------------
+
+r.get("/admin/practices/pending-count", async (req, res) => {
+  const pending = await Practice.countDocuments({ status: "pending" });
+  res.json({ pending });
+});
+
 // ---------------- ADMIN PRACTICES ----------------
 
 r.get("/admin/practices", async (req, res) => {
